@@ -90,8 +90,11 @@
 
 <script>
 (function () {
-  // CRM API (HTTPS)
-  var API = 'https://185-244-172-156.sslip.io:9443';
+  // CRM API: сначала стандартный 443, при сетевой ошибке — прежний 9443
+  var API_HOSTS = [
+    'https://185-244-172-156.sslip.io',
+    'https://185-244-172-156.sslip.io:9443'
+  ];
   var tg = (window.Telegram && window.Telegram.WebApp) || null;
   try { if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
 
@@ -115,7 +118,7 @@
   function closeApp() {
     try { if (tg) tg.close(); } catch (e) {}
   }
-  function fetchT(url, opts, ms) {
+  function fetchOnce(url, opts, ms) {
     var ctrl = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, ms);
     var o = Object.assign({}, opts || {}, { signal: ctrl.signal });
@@ -132,6 +135,17 @@
       return 'Сервер не ответил за ' + Math.round(ms / 1000) + ' с (таймаут). Проверьте связь и нажмите «Повторить».';
     }
     return 'Нет связи с CRM (' + (err && err.message ? err.message : 'ошибка сети') + '). Нажмите «Повторить».';
+  }
+  function api(path, opts, ms) {
+    var i = 0;
+    function next(lastErr) {
+      if (i >= API_HOSTS.length) return Promise.reject(lastErr || new Error('нет связи'));
+      var host = API_HOSTS[i++];
+      return fetchOnce(host + path, opts, ms).catch(function (err) {
+        return next(err);
+      });
+    }
+    return next();
   }
 
   if (!token) {
@@ -153,7 +167,7 @@
     formEl.classList.add('hidden');
     subEl.textContent = 'Загрузка данных заявки…';
     setMsg('Запрашиваю данные заявки…', 'info');
-    fetchT(API + '/api/pickup/' + encodeURIComponent(token), { cache: 'no-store' }, 12000)
+    api('/api/pickup/' + encodeURIComponent(token), { cache: 'no-store' }, 12000)
       .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
       .then(function (res) {
         var d = res.data || {};
@@ -193,7 +207,7 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Сохраняю…';
     setMsg('');
-    fetchT(API + '/api/pickup/' + encodeURIComponent(token), {
+    api('/api/pickup/' + encodeURIComponent(token), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_number: value })
