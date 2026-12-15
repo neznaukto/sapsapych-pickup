@@ -91,14 +91,39 @@
 
 <script>
 (function () {
-  // Сохранение идёт через Google Apps Script (JSONP): страница не обращается к VPS напрямую.
+  // Всё общение с CRM — через Google Apps Script (JSONP). Прямых запросов к VPS нет.
   var GAS_URL = 'https://script.google.com/macros/s/AKfycbwzLCTcZm2Pp7ZfHyVNgUJ4wVSGkcLPCpaEHdakheJgmdzsBJ3PvlbILt5w6RW1Tza-9Q/exec';
-  var q = new URLSearchParams(location.search);
-  var token = q.get('t') || '';
-  var num = q.get('n') || '';
-  var date = q.get('d') || '';
-  var fio = q.get('f') || '';
-  var pickup = q.get('p') || '';
+
+  function readRaw(name) {
+    try {
+      var s = new URLSearchParams(location.search).get(name);
+      if (s) return s;
+      var h = (location.hash || '').replace(/^#/, '');
+      if (h) {
+        var hp = new URLSearchParams(h).get(name);
+        if (hp) return hp;
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  // Telegram Mini App: startapp-параметр (только токен, ≤64 симв.)
+  var launchToken = readRaw('tgWebAppStartParam') || readRaw('startapp');
+  if (!launchToken) {
+    var initData = readRaw('tgWebAppData');
+    if (initData) {
+      try { launchToken = new URLSearchParams(initData).get('start_param') || ''; } catch (e) {}
+    }
+  }
+
+  var qs = new URLSearchParams(location.search);
+  var qToken = qs.get('t') || '';
+  var token = qToken || launchToken || '';
+  var num = qs.get('n') || '';
+  var date = qs.get('d') || '';
+  var fio = qs.get('f') || '';
+  var pickup = qs.get('p') || '';
+  var isMini = !qToken && !!launchToken;
 
   var numEl = document.getElementById('orderNum');
   var subEl = document.getElementById('sub');
@@ -115,8 +140,9 @@
   }
   function closeApp() {
     try { if (window.Telegram && window.Telegram.WebApp) window.Telegram.WebApp.close(); } catch (e) {}
+    if (history.length > 1) history.back();
   }
-  function jsonp(tokenValue, numberValue, ms) {
+  function jsonp(params, ms) {
     return new Promise(function (resolve, reject) {
       var cb = '__pk_cb_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       var script = document.createElement('script');
@@ -132,14 +158,19 @@
       }
       window[cb] = function (data) { finish(null, data); };
       script.onerror = function () { finish(new Error('network')); };
-      script.src = GAS_URL + '?token=' + encodeURIComponent(tokenValue) +
-        '&number=' + encodeURIComponent(numberValue) +
-        '&callback=' + encodeURIComponent(cb);
+      var parts = [];
+      for (var k in params) {
+        if (Object.prototype.hasOwnProperty.call(params, k) && params[k] !== undefined && params[k] !== null) {
+          parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+        }
+      }
+      parts.push('callback=' + encodeURIComponent(cb));
+      script.src = GAS_URL + '?' + parts.join('&');
       document.head.appendChild(script);
     });
   }
 
-  if (!token || !num) {
+  if (!token) {
     subEl.textContent = 'Ссылка неполная.';
     dateEl.textContent = '';
     setMsg('Откройте страницу по кнопке из сообщения о самовывозе.', 'err');
@@ -147,15 +178,39 @@
     return;
   }
 
-  // рендер только из параметров URL — без сетевых запросов
-  numEl.textContent = num;
-  subEl.textContent = [fio, pickup].filter(Boolean).join(' · ') || 'Данные заявки';
-  dateEl.textContent = date ? ('от ' + date) : '';
-
+  // Форма видна сразу — данные заявки догружаем в фоне
+  formEl.classList.remove('hidden');
   cancelBtn.addEventListener('click', closeApp);
   inputEl.addEventListener('input', function () {
     inputEl.value = inputEl.value.replace(/[^\d]/g, '');
   });
+
+  if (num) {
+    // фолбэк-режим: данные уже в URL (t,n,d,f,p)
+    numEl.textContent = num;
+    subEl.textContent = [fio, pickup].filter(Boolean).join(' · ') || 'Данные заявки';
+    dateEl.textContent = date ? ('от ' + date) : '';
+  } else {
+    // режим Telegram Mini App: в startapp только токен — детали через Apps Script
+    numEl.textContent = '…';
+    subEl.textContent = 'Загрузка данных заявки…';
+    jsonp({ action: 'info', token: token }, 15000).then(function (d) {
+      d = d || {};
+      if (!d.ok) {
+        subEl.textContent = d.error || 'Заявка недоступна';
+        return;
+      }
+      numEl.textContent = d.number || numEl.textContent;
+      subEl.textContent = [d.full_name, d.pickup_datetime].filter(Boolean).join(' · ') || 'Данные заявки';
+      if (d.saved) {
+        dateEl.textContent = 'номер заказа: ' + (d.order_number || '');
+        formEl.classList.add('hidden');
+        setMsg('Номер заказа ' + (d.order_number || '') + ' уже сохранён.', 'ok');
+      }
+    }).catch(function () {
+      subEl.textContent = 'Данные заявки не загрузились — номер всё равно можно сохранить.';
+    });
+  }
 
   saveBtn.addEventListener('click', function () {
     var value = (inputEl.value || '').replace(/\s+/g, '');
@@ -167,7 +222,7 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Сохраняю…';
     setMsg('');
-    jsonp(token, value, 20000)
+    jsonp({ token: token, number: value }, 20000)
       .then(function (d) {
         d = d || {};
         saveBtn.disabled = false;
@@ -176,10 +231,12 @@
           setMsg(d.error || 'Не удалось сохранить номер', 'err');
           return;
         }
-        numEl.textContent = d.number || numEl.textContent;
+        if (d.number) numEl.textContent = d.number;
         formEl.classList.add('hidden');
         setMsg('Номер заказа ' + (d.order_number || value) + ' сохранён.', 'ok');
-        subEl.textContent = [fio, pickup, 'номер заказа: ' + (d.order_number || value)].filter(Boolean).join(' · ');
+        if (!isMini) {
+          subEl.textContent = [fio, pickup, 'номер заказа: ' + (d.order_number || value)].filter(Boolean).join(' · ');
+        }
         setTimeout(closeApp, 1800);
       })
       .catch(function () {
