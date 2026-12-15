@@ -83,7 +83,7 @@
         <button type="button" class="btn-primary" id="save">Сохранить</button>
         <button type="button" class="btn-ghost" id="cancel">Отмена</button>
       </div>
-      <p class="hint">После «Сохранить» откроется чат с ботом @SupZayvki_bot — подтвердите номер там. Данные в группу и клиенту уйдут автоматически.</p>
+      <p class="hint">Номер уйдёт в CRM — сообщение в группе и клиенту обновятся автоматически.</p>
     </div>
     <div class="msg" id="msg"></div>
   </div>
@@ -91,7 +91,10 @@
 
 <script>
 (function () {
-  var BOT = 'https://t.me/SupZayvki_bot?start=pk_';
+  var API_HOSTS = [
+    'https://185-244-172-156.sslip.io',
+    'https://185-244-172-156.sslip.io:9443'
+  ];
   var q = new URLSearchParams(location.search);
   var token = q.get('t') || '';
   var num = q.get('n') || '';
@@ -115,6 +118,26 @@
   function closeApp() {
     try { if (window.Telegram && window.Telegram.WebApp) window.Telegram.WebApp.close(); } catch (e) {}
   }
+  function fetchOnce(url, opts, ms) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, ms);
+    var o = Object.assign({}, opts || {}, { signal: ctrl.signal });
+    return fetch(url, o).then(function (r) {
+      clearTimeout(timer);
+      return r;
+    }, function (e) {
+      clearTimeout(timer);
+      throw e;
+    });
+  }
+  function api(path, opts, ms) {
+    var i = 0;
+    function next(lastErr) {
+      if (i >= API_HOSTS.length) return Promise.reject(lastErr || new Error('нет связи'));
+      return fetchOnce(API_HOSTS[i++] + path, opts, ms).catch(function (err) { return next(err); });
+    }
+    return next();
+  }
 
   if (!token || !num) {
     subEl.textContent = 'Ссылка неполная.';
@@ -130,6 +153,9 @@
   dateEl.textContent = date ? ('от ' + date) : '';
 
   cancelBtn.addEventListener('click', closeApp);
+  inputEl.addEventListener('input', function () {
+    inputEl.value = inputEl.value.replace(/[^\d]/g, '');
+  });
 
   saveBtn.addEventListener('click', function () {
     var value = (inputEl.value || '').replace(/\s+/g, '');
@@ -138,12 +164,34 @@
       inputEl.focus();
       return;
     }
-    setMsg('Открываю Telegram — подтвердите номер в чате бота.', 'info');
-    window.location.href = BOT + encodeURIComponent(token) + '_' + value;
-  });
-
-  inputEl.addEventListener('input', function () {
-    inputEl.value = inputEl.value.replace(/[^\d]/g, '');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Сохраняю…';
+    setMsg('');
+    api('/api/pickup/' + encodeURIComponent(token), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_number: value })
+    }, 12000)
+      .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
+      .then(function (res) {
+        var d = res.data || {};
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Сохранить';
+        if (!d.ok) {
+          setMsg(d.error || ('Ошибка ' + res.code), 'err');
+          return;
+        }
+        numEl.textContent = d.number || numEl.textContent;
+        formEl.classList.add('hidden');
+        setMsg('Номер заказа ' + (d.order_number || value) + ' сохранён.', 'ok');
+        subEl.textContent = [fio, pickup, 'номер заказа: ' + (d.order_number || value)].filter(Boolean).join(' · ');
+        setTimeout(closeApp, 1800);
+      })
+      .catch(function () {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Сохранить';
+        setMsg('Не удалось сохранить — проверьте связь и нажмите «Сохранить» ещё раз.', 'err');
+      });
   });
 })();
 </script>
