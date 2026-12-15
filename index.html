@@ -61,6 +61,7 @@
   .msg.err { color: var(--danger); font-weight: 600; }
   .msg.info { color: var(--muted); }
   .hidden { display: none !important; }
+  .tg-btn { display: block; text-align: center; text-decoration: none; margin-top: 10px; line-height: 1.2; }
 </style>
 </head>
 <body>
@@ -85,6 +86,7 @@
       <div class="actions" id="retryRow">
         <button type="button" class="btn-ghost" id="retry" hidden>Повторить</button>
       </div>
+      <a class="btn-primary tg-btn" id="tgSend" hidden target="_blank" rel="noopener">📨 Отправить через Telegram</a>
   </div>
 </div>
 
@@ -107,6 +109,14 @@
   var cancelBtn = document.getElementById('cancel');
   var msgEl = document.getElementById('msg');
   var retryBtn = document.getElementById('retry');
+  var tgBtn = document.getElementById('tgSend');
+
+  function tgFallback(number) {
+    if (!tgBtn) return;
+    tgBtn.href = 'https://t.me/SupZayvki_bot?start=pk_' + encodeURIComponent(token) + '_' + number;
+    tgBtn.hidden = false;
+  }
+  function hideTg() { if (tgBtn) tgBtn.hidden = true; }
 
   function setMsg(text, cls) {
     msgEl.textContent = text || '';
@@ -164,6 +174,7 @@
 
   function loadInfo() {
     showRetry(false);
+    hideTg();
     formEl.classList.add('hidden');
     subEl.textContent = 'Загрузка данных заявки…';
     setMsg('Запрашиваю данные заявки…', 'info');
@@ -188,6 +199,7 @@
         }
         setMsg('');
         formEl.classList.remove('hidden');
+        hideTg();
         if (!saveBtn.disabled) inputEl.focus();
       })
       .catch(function (err) {
@@ -223,6 +235,7 @@
         }
         numEl.textContent = d.number || numEl.textContent;
         formEl.classList.add('hidden');
+        hideTg();
         setMsg('Номер заказа ' + (d.order_number || value) + ' сохранён.', 'ok');
         subEl.textContent = (d.client_ok === false)
           ? 'Клиенту не удалось отправить сообщение — сообщите менеджеру.'
@@ -234,6 +247,7 @@
         saveBtn.textContent = 'Сохранить';
         setMsg(netError(err, 15000), 'err');
         showRetry(true);
+        tgFallback(value);
       });
   });
 
