@@ -82,18 +82,20 @@
       </div>
     </div>
     <div class="msg" id="msg"></div>
+      <div class="actions" id="retryRow">
+        <button type="button" class="btn-ghost" id="retry" hidden>Повторить</button>
+      </div>
   </div>
 </div>
 
 <script>
 (function () {
-  // CRM API (HTTPS-прокси на VPS)
+  // CRM API (HTTPS)
   var API = 'https://185-244-172-156.sslip.io:9443';
   var tg = (window.Telegram && window.Telegram.WebApp) || null;
   try { if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
 
   var token = new URLSearchParams(location.search).get('t') || '';
-  var titleEl = document.getElementById('title');
   var numEl = document.getElementById('orderNum');
   var subEl = document.getElementById('sub');
   var formEl = document.getElementById('form');
@@ -101,24 +103,42 @@
   var saveBtn = document.getElementById('save');
   var cancelBtn = document.getElementById('cancel');
   var msgEl = document.getElementById('msg');
+  var retryBtn = document.getElementById('retry');
 
   function setMsg(text, cls) {
     msgEl.textContent = text || '';
     msgEl.className = 'msg' + (cls ? ' ' + cls : '');
   }
-  function fail(text) {
-    setMsg(text, 'err');
-    saveBtn.disabled = false;
-    saveBtn.textContent = 'Сохранить';
+  function showRetry(on) {
+    if (retryBtn) retryBtn.hidden = !on;
   }
   function closeApp() {
     try { if (tg) tg.close(); } catch (e) {}
+  }
+  function fetchT(url, opts, ms) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, ms);
+    var o = Object.assign({}, opts || {}, { signal: ctrl.signal });
+    return fetch(url, o).then(function (r) {
+      clearTimeout(timer);
+      return r;
+    }, function (e) {
+      clearTimeout(timer);
+      throw e;
+    });
+  }
+  function netError(err, ms) {
+    if (err && err.name === 'AbortError') {
+      return 'Сервер не ответил за ' + Math.round(ms / 1000) + ' с (таймаут). Проверьте связь и нажмите «Повторить».';
+    }
+    return 'Нет связи с CRM (' + (err && err.message ? err.message : 'ошибка сети') + '). Нажмите «Повторить».';
   }
 
   if (!token) {
     subEl.textContent = 'Ссылка неполная: нет токена заявки.';
     setMsg('Откройте страницу по кнопке из сообщения о самовывозе.', 'err');
     formEl.classList.add('hidden');
+    showRetry(false);
     return;
   }
 
@@ -126,6 +146,42 @@
     if (tg) { closeApp(); return; }
     if (history.length > 1) history.back(); else window.close();
   });
+  if (retryBtn) retryBtn.addEventListener('click', loadInfo);
+
+  function loadInfo() {
+    showRetry(false);
+    formEl.classList.add('hidden');
+    subEl.textContent = 'Загрузка данных заявки…';
+    setMsg('Запрашиваю данные заявки…', 'info');
+    fetchT(API + '/api/pickup/' + encodeURIComponent(token), { cache: 'no-store' }, 12000)
+      .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
+      .then(function (res) {
+        var d = res.data || {};
+        if (!d.ok) {
+          subEl.textContent = 'Заявка недоступна.';
+          setMsg(d.error || 'Заявка не найдена или ссылка устарела', 'err');
+          showRetry(false);
+          return;
+        }
+        numEl.textContent = d.number || '—';
+        subEl.textContent = [d.full_name, d.pickup_datetime, d.order_number ? ('номер заказа: ' + d.order_number) : '']
+          .filter(Boolean).join(' · ');
+        if (d.order_number) inputEl.value = d.order_number;
+        if (d.saved) {
+          formEl.classList.add('hidden');
+          setMsg('Номер заказа ' + (d.order_number || '') + ' уже сохранён.', 'ok');
+          return;
+        }
+        setMsg('');
+        formEl.classList.remove('hidden');
+        if (!saveBtn.disabled) inputEl.focus();
+      })
+      .catch(function (err) {
+        subEl.textContent = 'Не удалось загрузить заявку.';
+        setMsg(netError(err, 12000), 'err');
+        showRetry(true);
+      });
+  }
 
   saveBtn.addEventListener('click', function () {
     var value = (inputEl.value || '').replace(/\s+/g, '');
@@ -137,28 +193,33 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Сохраняю…';
     setMsg('');
-    fetch(API + '/api/pickup/' + encodeURIComponent(token), {
+    fetchT(API + '/api/pickup/' + encodeURIComponent(token), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_number: value })
-    })
+    }, 15000)
       .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
       .then(function (res) {
         var d = res.data || {};
-        if (!d.ok) { fail(d.error || ('Ошибка ' + res.code)); return; }
-        var num = d.order_number || value;
-        numEl.textContent = d.number || numEl.textContent;
-        setMsg('Номер заказа ' + num + ' сохранён.', 'ok');
-        formEl.classList.add('hidden');
-        subEl.textContent = d.client_ok === false
-          ? 'Клиенту не удалось отправить сообщение — сообщите менеджеру.'
-          : 'Сообщение в группе обновлено, клиенту отправлено уведомление.';
         saveBtn.disabled = false;
         saveBtn.textContent = 'Сохранить';
+        if (!d.ok) {
+          setMsg(d.error || ('Ошибка ' + res.code), 'err');
+          return;
+        }
+        numEl.textContent = d.number || numEl.textContent;
+        formEl.classList.add('hidden');
+        setMsg('Номер заказа ' + (d.order_number || value) + ' сохранён.', 'ok');
+        subEl.textContent = (d.client_ok === false)
+          ? 'Клиенту не удалось отправить сообщение — сообщите менеджеру.'
+          : 'Сообщение в группе обновлено, клиенту отправляется уведомление.';
         setTimeout(closeApp, 1800);
       })
       .catch(function (err) {
-        fail('Нет связи с CRM: ' + (err && err.message ? err.message : err));
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Сохранить';
+        setMsg(netError(err, 15000), 'err');
+        showRetry(true);
       });
   });
 
@@ -166,31 +227,7 @@
     inputEl.value = inputEl.value.replace(/[^\d]/g, '');
   });
 
-  fetch(API + '/api/pickup/' + encodeURIComponent(token))
-    .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
-    .then(function (res) {
-      var d = res.data || {};
-      if (!d.ok) {
-        subEl.textContent = 'Заявка недоступна.';
-        setMsg(d.error || 'Заявка не найдена или ссылка устарела', 'err');
-        formEl.classList.add('hidden');
-        return;
-      }
-      numEl.textContent = d.number || '—';
-      subEl.textContent = [d.full_name, d.pickup_datetime, d.order_number ? ('номер заказа: ' + d.order_number) : '']
-        .filter(Boolean).join(' · ');
-      if (d.order_number) {
-        inputEl.value = d.order_number;
-      }
-      if (d.saved) {
-        formEl.classList.add('hidden');
-        setMsg('Номер заказа ' + (d.order_number || '') + ' уже сохранён.', 'ok');
-      }
-    })
-    .catch(function (err) {
-      subEl.textContent = 'Не удалось загрузить заявку.';
-      setMsg('Нет связи с CRM: ' + (err && err.message ? err.message : err), 'err');
-    });
+  loadInfo();
 })();
 </script>
 </body>
