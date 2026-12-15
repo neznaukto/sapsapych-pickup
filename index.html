@@ -237,7 +237,6 @@
         if (!isMini) {
           subEl.textContent = [fio, pickup, 'номер заказа: ' + (d.order_number || value)].filter(Boolean).join(' · ');
         }
-        setTimeout(closeApp, 1800);
       })
       .catch(function () {
         saveBtn.disabled = false;
