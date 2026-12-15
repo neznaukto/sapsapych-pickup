@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Номер накладной — СапСапыч</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: #f3f6f9;
+    --card: #ffffff;
+    --text: #17212b;
+    --muted: #6b7a8c;
+    --accent: #0aa5b8;
+    --accent-2: #0894b5;
+    --danger: #c0392b;
+    --ok: #169c6b;
+    --border: #dde5ec;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 18px 14px calc(24px + env(safe-area-inset-bottom));
+  }
+  .wrap { width: 100%; max-width: 460px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px 16px 16px; box-shadow: 0 6px 24px rgba(20, 40, 60, .06);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 10px; background: var(--accent);
+    color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 17px;
+  }
+  .brand b { font-size: 15px; }
+  .brand small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 14px; line-height: 1.35; }
+  .num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  label { display: block; font-size: 12.5px; color: var(--muted); margin: 0 0 6px; }
+  input[type="text"] {
+    width: 100%; padding: 13px 14px; font-size: 20px; font-weight: 600;
+    text-align: center; letter-spacing: 1px;
+    border: 1.5px solid var(--border); border-radius: 12px; outline: none;
+    background: #fff; color: var(--text);
+  }
+  input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10, 165, 184, .14); }
+  .actions { display: flex; gap: 10px; margin-top: 14px; }
+  button {
+    flex: 1; border: 0; border-radius: 12px; padding: 13px 14px;
+    font-size: 15px; font-weight: 600; cursor: pointer; font-family: inherit;
+  }
+  button:disabled { opacity: .55; cursor: default; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:active { background: var(--accent-2); }
+  .btn-ghost { background: #eef3f7; color: #33475b; }
+  .msg { margin-top: 12px; font-size: 13.5px; line-height: 1.4; min-height: 18px; }
+  .msg.ok { color: var(--ok); font-weight: 600; }
+  .msg.err { color: var(--danger); font-weight: 600; }
+  .msg.info { color: var(--muted); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="brand">
+      <div class="logo">С</div>
+      <div><b>СапСапыч</b><small>самовывоз · накладная</small></div>
+    </div>
+    <h1 id="title">Заявка <span class="num" id="orderNum">…</span></h1>
+    <p class="sub" id="sub">Загрузка данных заявки…</p>
+
+    <div id="form">
+      <label for="invoice">Номер расходной накладной</label>
+      <input type="text" id="invoice" inputmode="numeric" autocomplete="off" placeholder="например, 9479" maxlength="20">
+      <div class="actions">
+        <button type="button" class="btn-primary" id="save">Сохранить</button>
+        <button type="button" class="btn-ghost" id="cancel">Отмена</button>
+      </div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // CRM API (HTTPS-прокси на VPS)
+  var API = 'https://185-244-172-156.sslip.io:9443';
+  var tg = (window.Telegram && window.Telegram.WebApp) || null;
+  try { if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
+
+  var token = new URLSearchParams(location.search).get('t') || '';
+  var titleEl = document.getElementById('title');
+  var numEl = document.getElementById('orderNum');
+  var subEl = document.getElementById('sub');
+  var formEl = document.getElementById('form');
+  var inputEl = document.getElementById('invoice');
+  var saveBtn = document.getElementById('save');
+  var cancelBtn = document.getElementById('cancel');
+  var msgEl = document.getElementById('msg');
+
+  function setMsg(text, cls) {
+    msgEl.textContent = text || '';
+    msgEl.className = 'msg' + (cls ? ' ' + cls : '');
+  }
+  function fail(text) {
+    setMsg(text, 'err');
+    saveBtn.disabled = false;
+    saveBtn.textContent = 'Сохранить';
+  }
+  function closeApp() {
+    try { if (tg) tg.close(); } catch (e) {}
+  }
+
+  if (!token) {
+    subEl.textContent = 'Ссылка неполная: нет токена заявки.';
+    setMsg('Откройте страницу по кнопке из сообщения о самовывозе.', 'err');
+    formEl.classList.add('hidden');
+    return;
+  }
+
+  cancelBtn.addEventListener('click', function () {
+    if (tg) { closeApp(); return; }
+    if (history.length > 1) history.back(); else window.close();
+  });
+
+  saveBtn.addEventListener('click', function () {
+    var value = (inputEl.value || '').replace(/\s+/g, '');
+    if (!/^\d{1,20}$/.test(value)) {
+      setMsg('Введите номер накладной — только цифры.', 'err');
+      inputEl.focus();
+      return;
+    }
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Сохраняю…';
+    setMsg('');
+    fetch(API + '/api/pickup/' + encodeURIComponent(token), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_number: value })
+    })
+      .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
+      .then(function (res) {
+        var d = res.data || {};
+        if (!d.ok) { fail(d.error || ('Ошибка ' + res.code)); return; }
+        var num = d.order_number || value;
+        numEl.textContent = d.number || numEl.textContent;
+        setMsg('Номер заказа ' + num + ' сохранён.', 'ok');
+        formEl.classList.add('hidden');
+        subEl.textContent = d.client_ok === false
+          ? 'Клиенту не удалось отправить сообщение — сообщите менеджеру.'
+          : 'Сообщение в группе обновлено, клиенту отправлено уведомление.';
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Сохранить';
+        setTimeout(closeApp, 1800);
+      })
+      .catch(function (err) {
+        fail('Нет связи с CRM: ' + (err && err.message ? err.message : err));
+      });
+  });
+
+  inputEl.addEventListener('input', function () {
+    inputEl.value = inputEl.value.replace(/[^\d]/g, '');
+  });
+
+  fetch(API + '/api/pickup/' + encodeURIComponent(token))
+    .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
+    .then(function (res) {
+      var d = res.data || {};
+      if (!d.ok) {
+        subEl.textContent = 'Заявка недоступна.';
+        setMsg(d.error || 'Заявка не найдена или ссылка устарела', 'err');
+        formEl.classList.add('hidden');
+        return;
+      }
+      numEl.textContent = d.number || '—';
+      subEl.textContent = [d.full_name, d.pickup_datetime, d.order_number ? ('номер заказа: ' + d.order_number) : '']
+        .filter(Boolean).join(' · ');
+      if (d.order_number) {
+        inputEl.value = d.order_number;
+      }
+      if (d.saved) {
+        formEl.classList.add('hidden');
+        setMsg('Номер заказа ' + (d.order_number || '') + ' уже сохранён.', 'ok');
+      }
+    })
+    .catch(function (err) {
+      subEl.textContent = 'Не удалось загрузить заявку.';
+      setMsg('Нет связи с CRM: ' + (err && err.message ? err.message : err), 'err');
+    });
+})();
+</script>
+</body>
+</html>
