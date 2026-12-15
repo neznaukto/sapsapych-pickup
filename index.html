@@ -91,10 +91,8 @@
 
 <script>
 (function () {
-  var API_HOSTS = [
-    'https://185-244-172-156.sslip.io',
-    'https://185-244-172-156.sslip.io:9443'
-  ];
+  // Сохранение идёт через Google Apps Script (JSONP): страница не обращается к VPS напрямую.
+  var GAS_URL = 'https://script.google.com/macros/s/AKfycby5RY8xuZDlHy82rQP7Y6ag_1l3NB9N8RStodBHJ9rt5gmjER6OnHaszK_FPN9jW3gb5g/exec';
   var q = new URLSearchParams(location.search);
   var token = q.get('t') || '';
   var num = q.get('n') || '';
@@ -118,25 +116,27 @@
   function closeApp() {
     try { if (window.Telegram && window.Telegram.WebApp) window.Telegram.WebApp.close(); } catch (e) {}
   }
-  function fetchOnce(url, opts, ms) {
-    var ctrl = new AbortController();
-    var timer = setTimeout(function () { ctrl.abort(); }, ms);
-    var o = Object.assign({}, opts || {}, { signal: ctrl.signal });
-    return fetch(url, o).then(function (r) {
-      clearTimeout(timer);
-      return r;
-    }, function (e) {
-      clearTimeout(timer);
-      throw e;
+  function jsonp(tokenValue, numberValue, ms) {
+    return new Promise(function (resolve, reject) {
+      var cb = '__pk_cb_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      var script = document.createElement('script');
+      var done = false;
+      var timer = setTimeout(function () { finish(new Error('timeout')); }, ms);
+      function finish(err, data) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+        if (script.parentNode) script.parentNode.removeChild(script);
+        if (err) reject(err); else resolve(data);
+      }
+      window[cb] = function (data) { finish(null, data); };
+      script.onerror = function () { finish(new Error('network')); };
+      script.src = GAS_URL + '?token=' + encodeURIComponent(tokenValue) +
+        '&number=' + encodeURIComponent(numberValue) +
+        '&callback=' + encodeURIComponent(cb);
+      document.head.appendChild(script);
     });
-  }
-  function api(path, opts, ms) {
-    var i = 0;
-    function next(lastErr) {
-      if (i >= API_HOSTS.length) return Promise.reject(lastErr || new Error('нет связи'));
-      return fetchOnce(API_HOSTS[i++] + path, opts, ms).catch(function (err) { return next(err); });
-    }
-    return next();
   }
 
   if (!token || !num) {
@@ -167,18 +167,13 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Сохраняю…';
     setMsg('');
-    api('/api/pickup/' + encodeURIComponent(token), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ order_number: value })
-    }, 12000)
-      .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
-      .then(function (res) {
-        var d = res.data || {};
+    jsonp(token, value, 20000)
+      .then(function (d) {
+        d = d || {};
         saveBtn.disabled = false;
         saveBtn.textContent = 'Сохранить';
         if (!d.ok) {
-          setMsg(d.error || ('Ошибка ' + res.code), 'err');
+          setMsg(d.error || 'Не удалось сохранить номер', 'err');
           return;
         }
         numEl.textContent = d.number || numEl.textContent;
