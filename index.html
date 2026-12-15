@@ -110,6 +110,7 @@
   var msgEl = document.getElementById('msg');
   var retryBtn = document.getElementById('retry');
   var tgBtn = document.getElementById('tgSend');
+  var apiDown = false;
 
   function tgFallback(number) {
     if (!tgBtn) return;
@@ -172,22 +173,33 @@
   });
   if (retryBtn) retryBtn.addEventListener('click', loadInfo);
 
+  function openTg(number) {
+    var link = 'https://t.me/SupZayvki_bot?start=pk_' + encodeURIComponent(token) + '_' + number;
+    setMsg('Открываю Telegram — подтвердите номер в чате бота.', 'info');
+    tgFallback(number);
+    window.location.href = link;
+  }
+
   function loadInfo() {
     showRetry(false);
     hideTg();
-    formEl.classList.add('hidden');
+    apiDown = false;
+    // форма видна сразу — не ждём GET
+    formEl.classList.remove('hidden');
     subEl.textContent = 'Загрузка данных заявки…';
-    setMsg('Запрашиваю данные заявки…', 'info');
-    api('/api/pickup/' + encodeURIComponent(token), { cache: 'no-store' }, 12000)
+    setMsg('');
+    api('/api/pickup/' + encodeURIComponent(token), { cache: 'no-store' }, 6000)
       .then(function (r) { return r.json().then(function (d) { return { code: r.status, data: d }; }); })
       .then(function (res) {
         var d = res.data || {};
         if (!d.ok) {
           subEl.textContent = 'Заявка недоступна.';
           setMsg(d.error || 'Заявка не найдена или ссылка устарела', 'err');
+          formEl.classList.add('hidden');
           showRetry(false);
           return;
         }
+        apiDown = false;
         numEl.textContent = d.number || '—';
         subEl.textContent = [d.full_name, d.pickup_datetime, d.order_number ? ('номер заказа: ' + d.order_number) : '']
           .filter(Boolean).join(' · ');
@@ -203,9 +215,13 @@
         if (!saveBtn.disabled) inputEl.focus();
       })
       .catch(function (err) {
-        subEl.textContent = 'Не удалось загрузить заявку.';
-        setMsg(netError(err, 12000), 'err');
-        showRetry(true);
+        // API недоступен — не блокируем форму, включаем режим Telegram
+        apiDown = true;
+        subEl.textContent = 'Нет связи с CRM';
+        setMsg('Нет связи с CRM (' + (err && err.message ? err.message : 'сеть') + '). Номер можно отправить через Telegram-бота — просто нажмите «Сохранить».', 'info');
+        showRetry(false);
+        formEl.classList.remove('hidden');
+        if (!saveBtn.disabled) inputEl.focus();
       });
   }
 
@@ -219,6 +235,10 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Сохраняю…';
     setMsg('');
+    if (apiDown) {
+      openTg(value);
+      return;
+    }
     api('/api/pickup/' + encodeURIComponent(token), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
